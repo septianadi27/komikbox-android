@@ -1,0 +1,61 @@
+name: Android Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Build release APK
+        run: ./gradlew --no-daemon assembleRelease
+      - name: Prepare APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk KomikBox-android.apk
+          ls -lh KomikBox-android.apk
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KomikBox-android-apk
+          path: KomikBox-android.apk
+          retention-days: 14
+      - name: Publish pre-release (main) / release (v*)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Komik Box Android $TAG" --generate-notes
+            gh release upload "$TAG" KomikBox-android.apk --clobber
+          else
+            TAG="android-latest"
+            NOTES=$(printf 'Pre-release Android dari main\nCommit: %s\nTanggal: %s' "${GITHUB_SHA}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --prerelease --title "Komik Box Android (main pre-release)" --notes "$NOTES"
+            else
+              gh release create "$TAG" --prerelease --title "Komik Box Android (main pre-release)" --notes "$NOTES" --target "${GITHUB_SHA}"
+            fi
+            gh release upload "$TAG" KomikBox-android.apk --clobber
+          fi
